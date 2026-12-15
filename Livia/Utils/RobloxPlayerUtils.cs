@@ -315,6 +315,44 @@ public static class RobloxPlayerUtils
         return results;
     }
 
+    /// <summary>
+    /// Asynchronously obtains an authentication ticket for the specified Roblox account
+    /// and launches the specified place.
+    /// </summary>
+    /// <param name="robloxSecurityToken">
+    /// The <c>.ROBLOSECURITY</c> authentication cookie token.
+    /// </param>
+    /// <param name="placeId">
+    /// The ID of the place to launch.
+    /// </param>
+    /// <param name="privateServerAccessCode">
+    /// The private server access code, if applicable.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// A token that can be used to cancel the operation.
+    /// </param>
+    /// <returns>
+    /// The result of the account launch attempt.
+    /// </returns>
+    public static async Task<RobloxAccountLaunchResultDto> JoinAccountAsync(
+        string robloxSecurityToken,
+        long placeId,
+        string? privateServerAccessCode = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(
+            robloxSecurityToken);
+
+        IReadOnlyList<RobloxAccountLaunchResultDto> results =
+            await JoinAccountsAsync(
+                [robloxSecurityToken],
+                placeId,
+                privateServerAccessCode,
+                cancellationToken).ConfigureAwait(false);
+
+        return results[0];
+    }
+
     private static async Task<RobloxAuthenticatedUserDto?> GetAuthenticatedUserAsync(
         string robloxSecurityToken,
         CancellationToken cancellationToken)

@@ -8,7 +8,7 @@ Versions use the following format:
 
 ### Livia
 
-Livia versions are automatically generated from the manually maintained `Major.Minor` version and the UTC date and time of the release.
+Livia versions follow conventional .NET assembly versioning guidelines and are automatically generated from the manually maintained `Major.Minor` version and the UTC date and time of the release.
 
 * **Major** — Breaking changes to Livia's APIs or behavior.
 * **Minor** — New features that do not break existing behavior.
@@ -51,3 +51,10 @@ If a game update changes its UI navigation and an existing automation sequence m
 If an older version of a Reference Macro would no longer be compatible or work correctly due to a game update, the Reference Macro's Major version should be incremented.
 
 Reference Macros are not compiled, packaged, or released by CI, and no GitHub Releases are created for them.
+
+### Version Codec
+
+Livia currently does not use three-part versioning in any official releases, but any developer requiring three-part versioning for any reason should use the following codec for consistency:
+
+* **Encode** — Encoded = `Build << 16 | Revision`
+* **Decode** — Build = `Encoded >> 16`, Revision = `Encoded & 0xFFFF`

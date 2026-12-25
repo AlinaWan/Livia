@@ -9,8 +9,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CRR0029</NoWarn>
 
-    <LiviaMajorMinor>1.24</LiviaMajorMinor>
+    <LiviaMajorMinor>1.25</LiviaMajorMinor>
 
     <!-- Build.Revision is calculated by CI and should not be committed to source control -->
     <LiviaBuild>0</LiviaBuild>

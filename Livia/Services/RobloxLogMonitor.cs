@@ -1,10 +1,13 @@
-﻿using System;
+﻿
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Livia.Services;
 
 /// <remarks>
 /// This took me literal hours of jumping through hoops to get right because
@@ -91,17 +94,47 @@ public sealed class RobloxLogMonitor : IDisposable
         _watcher.Renamed += OnDirChange;
     }
 
+    /// <summary>
+    /// Starts monitoring Roblox log files using custom regular expressions.
+    /// </summary>
+    /// <param name="patternsAndCallbacks">
+    /// Regular expressions and their corresponding callbacks.
+    /// </param>
     public void Start(Dictionary<string, Action<Match>> patternsAndCallbacks)
+    {
+        ArgumentNullException.ThrowIfNull(patternsAndCallbacks);
+
+        StartCore(patternsAndCallbacks.ToDictionary(
+            kvp => new Regex(
+                kvp.Key,
+                RegexOptions.Compiled | RegexOptions.CultureInvariant),
+            kvp => kvp.Value
+        ));
+    }
+
+    /// <summary>
+    /// Starts monitoring Roblox log files using predefined patterns.
+    /// </summary>
+    /// <param name="patternsAndCallbacks">
+    /// Predefined patterns and their corresponding callbacks.
+    /// </param>
+    public void Start(
+        IReadOnlyDictionary<RobloxLogPattern, Action<Match>> patternsAndCallbacks)
+    {
+        ArgumentNullException.ThrowIfNull(patternsAndCallbacks);
+
+        StartCore(patternsAndCallbacks.ToDictionary(
+            kvp => RobloxLogPatterns.Get(kvp.Key),
+            kvp => kvp.Value
+        ));
+    }
+
+    private void StartCore(Dictionary<Regex, Action<Match>> handlers)
     {
         if (_running)
             return;
 
-        _handlers = patternsAndCallbacks.ToDictionary(
-            kvp => new Regex(
-                kvp.Key,
-                RegexOptions.Compiled),
-            kvp => kvp.Value
-        );
+        _handlers = handlers;
 
         _running = true;
 
@@ -122,6 +155,132 @@ public sealed class RobloxLogMonitor : IDisposable
         _pollCts = new CancellationTokenSource();
         _pollTask = Task.Run(
             () => InternalPollAsync(_pollCts.Token));
+    }
+
+    /// <summary>
+    /// Finds the latest historical log entry matching a custom regular expression.
+    /// </summary>
+    /// <param name="pattern">The regular expression to search for.</param>
+    /// <returns>
+    /// The latest matching log entry, or <see langword="null"/> if no match exists.
+    /// </returns>
+    public RobloxLogMatch? FindLatest(string pattern)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
+
+        return FindLatest(new Regex(
+            pattern,
+            RegexOptions.Compiled | RegexOptions.CultureInvariant));
+    }
+
+    /// <summary>
+    /// Finds the latest historical log entry matching a predefined pattern.
+    /// </summary>
+    /// <param name="pattern">The predefined Roblox log pattern.</param>
+    /// <returns>
+    /// The latest matching log entry, or <see langword="null"/> if no match exists.
+    /// </returns>
+    public RobloxLogMatch? FindLatest(RobloxLogPattern pattern)
+    {
+        return FindLatest(RobloxLogPatterns.Get(pattern));
+    }
+
+    /// <summary>
+    /// Finds the latest historical log entry matching a regular expression.
+    /// </summary>
+    /// <param name="pattern">The regular expression to search for.</param>
+    /// <returns>
+    /// The latest matching log entry, or <see langword="null"/> if no match exists.
+    /// </returns>
+    public RobloxLogMatch? FindLatest(Regex pattern)
+    {
+        ArgumentNullException.ThrowIfNull(pattern);
+
+        if (!Directory.Exists(_logDir))
+            return null;
+
+        RobloxLogMatch? latest = null;
+
+        try
+        {
+            FileInfo[] files = new DirectoryInfo(_logDir)
+                .GetFiles("*.log");
+
+            foreach (FileInfo file in files)
+            {
+                if (!IsRobloxPlayerLog(file.Name))
+                    continue;
+
+                try
+                {
+                    using var fs = new FileStream(
+                        file.FullName,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete
+                    );
+
+                    using var reader = new StreamReader(fs);
+
+                    string? line;
+
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        string cleanLine = line.Trim();
+
+                        if (string.IsNullOrEmpty(cleanLine))
+                            continue;
+
+                        if (!TryGetLineTimestamp(
+                                cleanLine,
+                                out DateTime timestamp))
+                        {
+                            continue;
+                        }
+
+                        if (latest != null && timestamp < latest.Timestamp)
+                            continue;
+
+                        Match match = pattern.Match(cleanLine);
+
+                        if (!match.Success)
+                            continue;
+
+                        latest = new RobloxLogMatch(
+                            file.FullName,
+                            timestamp,
+                            cleanLine,
+                            match);
+                    }
+                }
+                catch (IOException)
+                {
+                    /*
+                     * Roblox may be writing to the file at this exact moment.
+                     *
+                     * Historical searches are best-effort. Skip the file if
+                     * it cannot currently be read and continue with the others.
+                     */
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    /*
+                     * The file may temporarily be inaccessible.
+                     * Continue searching the remaining log files.
+                     */
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // The log directory may temporarily be unavailable.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // The log directory may temporarily be inaccessible.
+        }
+
+        return latest;
     }
 
     public void Stop()

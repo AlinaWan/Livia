@@ -114,6 +114,7 @@ See [Livia Guides](GUIDES.md) for practical examples demonstrating how Livia's A
 | `DxgiFrameProvider`                  | Captures a screen region directly from a DXGI GPU staging buffer.              |
 | `WindowFocusMonitor`                 | Monitors a process by executable name and raises an event on focus change.     |
 | `RobloxLogMonitor`                   | Monitors a Roblox log file by a regex pattern and invokes callbacks on match.  |
+| `RobloxLogPattern`                   | An enumeration of regex patterns for common Roblox log events.                 |
 | `RobloxSingletonMutexClosingService` | Monitors Roblox processes and closes their singleton mutex and event handles.  |
 | `WindowsOcrService`                  | Provides optical character recognition using the native Windows OCR engine.    |
 | `DiscordWebhookService`              | Sends payloads to a Discord channel via webhooks.                              |
@@ -188,7 +189,7 @@ dotnet run --project Apps/<Experience>/<Macro>
 | Example Experience                                      | Available Reference Macros              |
 | :------------------------------------------------------ | :-------------------------------------- |
 | [My Cafe](https://www.roblox.com/games/133345376331809) | [Auto Order](Apps/MyCafe/AutoOrder/)    |
-| General                                                 | [Auto Rejoin](Apps/General/AutoRejoin/)<br>[Singleton Mutex Closer](Apps/General/SingletonMutexCloser/) |
+| General                                                 | [Auto Rejoin](Apps/General/AutoRejoin/)<br>[Anti-AFK](Apps/General/AntiAFK/)<br>[Singleton Mutex Closer](Apps/General/SingletonMutexCloser/) |
 | more coming soon™                                       |                                         |
 
 </div>

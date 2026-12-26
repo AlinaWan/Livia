@@ -66,11 +66,6 @@ public sealed class MainWindow : CommonWindow
             VirtualKeys.F6,
             ModifierKeys.ModNoRepeat,
             ToggleMacro);
-
-        _hotkeys.Register(
-            VirtualKeys.Escape,
-            ModifierKeys.None,
-            () => SystemUtils.AbortSystemShutdown());
     }
 
     private static CommonWindowOptions CreateWindowOptions()

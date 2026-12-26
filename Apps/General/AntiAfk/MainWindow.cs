@@ -32,6 +32,15 @@ public sealed class MainWindow : CommonWindow
     private int _moveMouseIntervalSeconds = 60;
     private int _moveCharacterIntervalSeconds = 900;
 
+    private int _autoClickIntervalRandomizationSeconds;
+    private int _moveMouseIntervalRandomizationSeconds;
+    private int _moveCharacterIntervalRandomizationSeconds;
+    private int _mouseMoveDistancePixels = 1;
+    private int _mouseDistanceRandomizationPixels;
+    private int _moveCharacterKeyDurationMs = 100;
+    private int _moveCharacterDurationRandomizationMs;
+    private bool _useForwardBackKeys;
+
 
     // -------------------------------------------------------------------------
     // Application State
@@ -113,6 +122,7 @@ public sealed class MainWindow : CommonWindow
         };
 
         tabs.Items.Add(BuildMainTab());
+        tabs.Items.Add(BuildAdvancedTab());
         tabs.Items.Add(BuildDebugTab());
         tabs.Items.Add(BuildHelpTab());
         tabs.Items.Add(BuildCreditsTab());
@@ -256,6 +266,104 @@ public sealed class MainWindow : CommonWindow
         tab.Content = stack;
 
         return tab;
+    }
+
+    private TabItem BuildAdvancedTab()
+    {
+        var tab = CommonTab.Create("Advanced", Theme);
+        var stack = new StackPanel
+        {
+            Margin = new Thickness(5)
+        };
+
+        stack.Children.Add(CreateSectionHeader("AUTO CLICK"));
+        stack.Children.Add(CreateRandomizationInput(
+            "Click interval variation (s):",
+            _autoClickIntervalRandomizationSeconds,
+            value => _autoClickIntervalRandomizationSeconds = value));
+
+        stack.Children.Add(CreateSectionHeader("MOVE MOUSE"));
+        stack.Children.Add(CreateBaseValueInput(
+            "Move distance (px):",
+            _mouseMoveDistancePixels,
+            value => _mouseMoveDistancePixels = value));
+        stack.Children.Add(CreateRandomizationInput(
+            "Move distance variation (px):",
+            _mouseDistanceRandomizationPixels,
+            value => _mouseDistanceRandomizationPixels = value));
+        stack.Children.Add(CreateRandomizationInput(
+            "Movement interval variation (s):",
+            _moveMouseIntervalRandomizationSeconds,
+            value => _moveMouseIntervalRandomizationSeconds = value));
+
+        stack.Children.Add(CreateSectionHeader("MOVE CHARACTER"));
+        stack.Children.Add(CreateBaseValueInput(
+            "Key press time (ms):",
+            _moveCharacterKeyDurationMs,
+            value => _moveCharacterKeyDurationMs = value));
+        stack.Children.Add(CreateRandomizationInput(
+            "Key press time variation (ms):",
+            _moveCharacterDurationRandomizationMs,
+            value => _moveCharacterDurationRandomizationMs = value));
+        stack.Children.Add(CreateRandomizationInput(
+            "Movement interval variation (s):",
+            _moveCharacterIntervalRandomizationSeconds,
+            value => _moveCharacterIntervalRandomizationSeconds = value));
+        stack.Children.Add(
+            CommonSegmentedToggle.CreateRow(
+                "Use W/S instead of A/D:",
+                _useForwardBackKeys,
+                enabled => _useForwardBackKeys = enabled,
+                Theme));
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Interval variations use a bell curve around the interval set on Main. " +
+                "Mouse distance variation is applied to one shared distance per cycle, " +
+                "so all four movements return the mouse to its starting position. " +
+                "Key press time variation uses one shared duration for both keys each cycle. " +
+                "Set a variation to 0 to disable it.", 
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 11,
+            Foreground = new SolidColorBrush(Theme.MutedText),
+            Margin = new Thickness(0, 4, 0, 0)
+        });
+
+        var scrollViewer = new ScrollViewer
+        {
+            Content = stack,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+
+        CommonScrollBar.Apply(scrollViewer, Theme);
+        tab.Content = scrollViewer;
+        return tab;
+    }
+
+    private UIElement CreateBaseValueInput(
+        string label,
+        int currentValue,
+        Action<int> onValueChanged)
+    {
+        return CommonIntegerInput.CreateRow(
+            label,
+            currentValue,
+            onValueChanged,
+            Theme,
+            validator: value => value > 0);
+    }
+
+    private UIElement CreateRandomizationInput(
+        string label,
+        int currentValue,
+        Action<int> onValueChanged)
+    {
+        return CommonIntegerInput.CreateRow(
+            label,
+            currentValue,
+            onValueChanged,
+            Theme,
+            validator: value => value >= 0);
     }
 
     private TextBlock CreateSectionHeader(string text)
@@ -535,9 +643,12 @@ public sealed class MainWindow : CommonWindow
 
             _inputSim.Mouse.LeftClick();
 
-            await Task.Delay(
-                TimeSpan.FromSeconds(_autoClickIntervalSeconds),
-                token);
+            int intervalSeconds = GetBellCurveValue(
+                _autoClickIntervalSeconds,
+                _autoClickIntervalRandomizationSeconds,
+                minimum: 1);
+
+            await Task.Delay(TimeSpan.FromSeconds(intervalSeconds), token);
         }
     }
 
@@ -558,31 +669,35 @@ public sealed class MainWindow : CommonWindow
             if (!_moveMouseEnabled)
                 continue;
 
-            // Small circular movement pattern.
-            // Each movement checks the rejoin state before executing.
+            int distance = GetBellCurveValue(
+                _mouseMoveDistancePixels,
+                _mouseDistanceRandomizationPixels,
+                minimum: 1);
 
-            if (!await MoveMouseStepAsync(0, -1, token))
+            if (!await MoveMouseStepAsync(0, -distance, token))
                 continue;
 
             await Task.Delay(250, token);
 
-            if (!await MoveMouseStepAsync(1, 0, token))
+            if (!await MoveMouseStepAsync(distance, 0, token))
                 continue;
 
             await Task.Delay(250, token);
 
-            if (!await MoveMouseStepAsync(0, 1, token))
+            if (!await MoveMouseStepAsync(0, distance, token))
                 continue;
 
             await Task.Delay(250, token);
 
-            if (!await MoveMouseStepAsync(-1, 0, token))
+            if (!await MoveMouseStepAsync(-distance, 0, token))
                 continue;
 
-            // Wait for the configured movement interval.
-            await Task.Delay(
-                TimeSpan.FromSeconds(_moveMouseIntervalSeconds),
-                token);
+            int intervalSeconds = GetBellCurveValue(
+                _moveMouseIntervalSeconds,
+                _moveMouseIntervalRandomizationSeconds,
+                minimum: 1);
+
+            await Task.Delay(TimeSpan.FromSeconds(intervalSeconds), token);
         }
     }
 
@@ -596,7 +711,18 @@ public sealed class MainWindow : CommonWindow
                 continue;
             }
 
-            await TapCharacterKeyAsync(VirtualKeys.A, token);
+            int keyDurationMs = GetBellCurveValue(
+                _moveCharacterKeyDurationMs,
+                _moveCharacterDurationRandomizationMs,
+                minimum: 1);
+            VirtualKeys firstKey = _useForwardBackKeys
+                ? VirtualKeys.W
+                : VirtualKeys.A;
+            VirtualKeys secondKey = _useForwardBackKeys
+                ? VirtualKeys.S
+                : VirtualKeys.D;
+
+            await TapCharacterKeyAsync(firstKey, keyDurationMs, token);
 
             if (!_moveCharacterEnabled)
                 continue;
@@ -606,9 +732,13 @@ public sealed class MainWindow : CommonWindow
             if (!_moveCharacterEnabled)
                 continue;
 
-            await TapCharacterKeyAsync(VirtualKeys.D, token);
+            await TapCharacterKeyAsync(secondKey, keyDurationMs, token);
 
-            var interval = TimeSpan.FromSeconds(_moveCharacterIntervalSeconds);
+            int intervalSeconds = GetBellCurveValue(
+                _moveCharacterIntervalSeconds,
+                _moveCharacterIntervalRandomizationSeconds,
+                minimum: 1);
+            var interval = TimeSpan.FromSeconds(intervalSeconds);
             var stopwatch = Stopwatch.StartNew();
 
             while (_moveCharacterEnabled && stopwatch.Elapsed < interval)
@@ -625,13 +755,14 @@ public sealed class MainWindow : CommonWindow
 
     private async Task TapCharacterKeyAsync(
         VirtualKeys key,
+        int durationMs,
         CancellationToken token)
     {
         _inputSim.Keyboard.KeyDown(key);
 
         try
         {
-            var tapDuration = TimeSpan.FromMilliseconds(100);
+            var tapDuration = TimeSpan.FromMilliseconds(durationMs);
             var stopwatch = Stopwatch.StartNew();
 
             while (_moveCharacterEnabled && stopwatch.Elapsed < tapDuration)
@@ -662,5 +793,26 @@ public sealed class MainWindow : CommonWindow
         _inputSim.Mouse.MoveMouseBy(x, y);
 
         return true;
+    }
+
+    private static int GetBellCurveValue(
+        int center,
+        int range,
+        int minimum)
+    {
+        if (range == 0)
+            return Math.Max(center, minimum);
+
+        double firstRandom = 1.0 - Random.Shared.NextDouble();
+        double secondRandom = Random.Shared.NextDouble();
+        double normalValue = Math.Sqrt(-2.0 * Math.Log(firstRandom)) *
+            Math.Cos(2.0 * Math.PI * secondRandom);
+        double offset = Math.Clamp(normalValue / 3.0, -1.0, 1.0) * range;
+
+        long lowerBound = Math.Max((long)minimum, (long)center - range);
+        long upperBound = Math.Min(int.MaxValue, (long)center + range);
+        double sampledValue = Math.Round(center + offset);
+
+        return (int)Math.Clamp(sampledValue, lowerBound, upperBound);
     }
 }

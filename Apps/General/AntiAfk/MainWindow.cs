@@ -26,9 +26,11 @@ public sealed class MainWindow : CommonWindow
 
     private volatile bool _autoClickEnabled = true;
     private volatile bool _moveMouseEnabled = true;
+    private volatile bool _moveCharacterEnabled = true;
 
     private int _autoClickIntervalSeconds = 60;
     private int _moveMouseIntervalSeconds = 60;
+    private int _moveCharacterIntervalSeconds = 900;
 
 
     // -------------------------------------------------------------------------
@@ -80,7 +82,7 @@ public sealed class MainWindow : CommonWindow
             HeaderIcon = "⌨️",
             Author = "by angelina",
             Width = 440,
-            Height = 460,
+            Height = 560,
             Topmost = true
         };
     }
@@ -227,6 +229,31 @@ public sealed class MainWindow : CommonWindow
                 {
                     _moveMouseIntervalSeconds = value;
                     Log($"Movement interval: {value}s");
+                },
+                Theme,
+                validator: value => value > 0));
+
+        stack.Children.Add(CreateSectionHeader("MOVE CHARACTER"));
+
+        stack.Children.Add(
+            CommonSegmentedToggle.CreateRow(
+                "Move Character:",
+                _moveCharacterEnabled,
+                enabled =>
+                {
+                    _moveCharacterEnabled = enabled;
+                    Log($"Move Character: {enabled}");
+                },
+                Theme));
+
+        stack.Children.Add(
+            CommonIntegerInput.CreateRow(
+                "Movement Interval (seconds):",
+                _moveCharacterIntervalSeconds,
+                value =>
+                {
+                    _moveCharacterIntervalSeconds = value;
+                    Log($"Move Character interval: {value}s");
                 },
                 Theme,
                 validator: value => value > 0));
@@ -429,21 +456,6 @@ public sealed class MainWindow : CommonWindow
         });
     }
 
-    private static int GetRobloxProcessId()
-    {
-        var process = Process
-            .GetProcessesByName("RobloxPlayerBeta")
-            .FirstOrDefault();
-
-        if (process == null)
-            return 0;
-
-        int id = process.Id;
-        process.Dispose();
-
-        return id;
-    }
-
     // -------------------------------------------------------------------------
     // Macro Control
     // -------------------------------------------------------------------------
@@ -471,6 +483,9 @@ public sealed class MainWindow : CommonWindow
         Log(
             $"Move Mouse: {_moveMouseEnabled}, Interval: {_moveMouseIntervalSeconds}s");
 
+        Log(
+            $"Move Character: {_moveCharacterEnabled}, Interval: {_moveCharacterIntervalSeconds}s");
+
         _ = Task.Run(() => RunMacroAsync(_cts.Token));
     }
 
@@ -480,7 +495,8 @@ public sealed class MainWindow : CommonWindow
         {
             await Task.WhenAll(
                 AutoClickLoopAsync(token),
-                MoveMouseLoopAsync(token));
+                MoveMouseLoopAsync(token),
+                MoveCharacterLoopAsync(token));
         }
         catch (OperationCanceledException)
         {
@@ -572,6 +588,70 @@ public sealed class MainWindow : CommonWindow
             await Task.Delay(
                 TimeSpan.FromSeconds(_moveMouseIntervalSeconds),
                 token);
+        }
+    }
+
+    private async Task MoveCharacterLoopAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            if (!_moveCharacterEnabled)
+            {
+                await Task.Delay(250, token);
+                continue;
+            }
+
+            await TapCharacterKeyAsync(VirtualKeys.A, token);
+
+            if (!_moveCharacterEnabled)
+                continue;
+
+            await Task.Delay(100, token);
+
+            if (!_moveCharacterEnabled)
+                continue;
+
+            await TapCharacterKeyAsync(VirtualKeys.D, token);
+
+            var interval = TimeSpan.FromSeconds(_moveCharacterIntervalSeconds);
+            var stopwatch = Stopwatch.StartNew();
+
+            while (_moveCharacterEnabled && stopwatch.Elapsed < interval)
+            {
+                var remaining = interval - stopwatch.Elapsed;
+                var delay = remaining < TimeSpan.FromMilliseconds(250)
+                    ? remaining
+                    : TimeSpan.FromMilliseconds(250);
+
+                await Task.Delay(delay, token);
+            }
+        }
+    }
+
+    private async Task TapCharacterKeyAsync(
+        VirtualKeys key,
+        CancellationToken token)
+    {
+        _inputSim.Keyboard.KeyDown(key);
+
+        try
+        {
+            var tapDuration = TimeSpan.FromMilliseconds(100);
+            var stopwatch = Stopwatch.StartNew();
+
+            while (_moveCharacterEnabled && stopwatch.Elapsed < tapDuration)
+            {
+                var remaining = tapDuration - stopwatch.Elapsed;
+                var delay = remaining < TimeSpan.FromMilliseconds(25)
+                    ? remaining
+                    : TimeSpan.FromMilliseconds(25);
+
+                await Task.Delay(delay, token);
+            }
+        }
+        finally
+        {
+            _inputSim.Keyboard.KeyUp(key);
         }
     }
 

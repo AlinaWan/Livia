@@ -19,7 +19,6 @@ public sealed class MainWindow : CommonWindow
 
     private readonly InputSimulationService _inputSim = new();
     private readonly HotkeyService _hotkeys;
-    private RobloxLogMonitor? _logMonitor;
 
     // -------------------------------------------------------------------------
     // Configuration
@@ -27,15 +26,10 @@ public sealed class MainWindow : CommonWindow
 
     private volatile bool _autoClickEnabled = true;
     private volatile bool _moveMouseEnabled = true;
-    private volatile bool _rejoinEnabled = false;
 
     private int _autoClickIntervalSeconds = 60;
     private int _moveMouseIntervalSeconds = 60;
 
-    private int _rejoinIntervalSeconds = 900;
-    private const int RejoinRetryDelaySeconds = 10;
-    private int _rejoinRetries = 3;
-    private bool _rejoinFailShutdown = true;
 
     // -------------------------------------------------------------------------
     // Application State
@@ -44,14 +38,6 @@ public sealed class MainWindow : CommonWindow
     private CancellationTokenSource? _cts;
 
     private volatile bool _isRunning;
-    private int _rejoinState;
-
-    private bool IsRejoining => Volatile.Read(ref _rejoinState) != 0;
-
-    private readonly object _gameLock = new();
-
-    private string _jobId = "";
-    private string _placeId = "";
 
     // -------------------------------------------------------------------------
     // UI
@@ -94,7 +80,7 @@ public sealed class MainWindow : CommonWindow
             HeaderIcon = "⌨️",
             Author = "by angelina",
             Width = 440,
-            Height = 640,
+            Height = 460,
             Topmost = true
         };
     }
@@ -103,47 +89,12 @@ public sealed class MainWindow : CommonWindow
     // Window Lifetime
     // -------------------------------------------------------------------------
 
-    protected override void OnSourceInitialized(EventArgs e)
-    {
-        base.OnSourceInitialized(e);
-
-        _logMonitor = new RobloxLogMonitor();
-
-        _logMonitor.Start(
-            new Dictionary<RobloxLogPattern, Action<Match>>
-            {
-                // Extract the JobId and PlaceId from the Roblox joining log.
-                [RobloxLogPattern.JoiningGame] = OnGameJoined,
-            });
-
-        // Recover the latest game-joining entry from existing Roblox logs.
-        // This allows Auto Rejoin to work even if AntiAfk starts after joining a game.
-        RobloxLogMatch? latestGame =
-            _logMonitor.FindLatest(RobloxLogPattern.JoiningGame);
-
-        if (latestGame != null)
-        {
-            Log($"Recovered historical game entry from: {latestGame.FilePath}");
-            Log($"Entry timestamp: {latestGame.Timestamp:O}");
-
-            OnGameJoined(latestGame.Match);
-        }
-        else
-        {
-            Log("WARN: No historical game-joining entry found.");
-        }
-
-        Log("Roblox log monitor started.");
-    }
-
     protected override void OnClosed(EventArgs e)
     {
         _hotkeys.Dispose();
 
         _cts?.Cancel();
         _cts?.Dispose();
-
-        _logMonitor?.Dispose();
 
         base.OnClosed(e);
     }
@@ -280,54 +231,6 @@ public sealed class MainWindow : CommonWindow
                 Theme,
                 validator: value => value > 0));
 
-        stack.Children.Add(CreateSectionHeader("REJOIN"));
-
-        stack.Children.Add(
-            CommonSegmentedToggle.CreateRow(
-                "Auto Rejoin:",
-                _rejoinEnabled,
-                enabled =>
-                {
-                    _rejoinEnabled = enabled;
-                    Log($"Auto Rejoin: {enabled}");
-                },
-                Theme));
-
-        stack.Children.Add(
-            CommonIntegerInput.CreateRow(
-                "Rejoin Interval (seconds):",
-                _rejoinIntervalSeconds,
-                value =>
-                {
-                    _rejoinIntervalSeconds = value;
-                    Log($"Rejoin interval: {value}s");
-                },
-                Theme,
-                validator: value => value > 0));
-
-        stack.Children.Add(
-            CommonIntegerInput.CreateRow(
-                "Max Rejoin Retries:",
-                _rejoinRetries,
-                value =>
-                {
-                    _rejoinRetries = value;
-                    Log($"Max rejoin retries: {value}");
-                },
-                Theme,
-                validator: value => value > 0));
-
-        stack.Children.Add(
-            CommonSegmentedToggle.CreateRow(
-                "Shutdown on Rejoin Failed:",
-                _rejoinFailShutdown,
-                enabled =>
-                {
-                    _rejoinFailShutdown = enabled;
-                    Log($"Shutdown on rejoin failed: {enabled}");
-                },
-                Theme));
-
         tab.Content = stack;
 
         return tab;
@@ -406,7 +309,7 @@ public sealed class MainWindow : CommonWindow
         stack.Children.Add(
             CommonHelpStep.Create(
                 "1",
-                "Enable any combination of the three anti-afk methods: Auto Click, Move Mouse and Auto Rejoin.",
+                "Enable any combination of anti-AFK methods.",
                 Theme));
 
         stack.Children.Add(
@@ -419,12 +322,6 @@ public sealed class MainWindow : CommonWindow
             CommonHelpStep.Create(
                 "3",
                 "Press F6 to start or stop the macro.",
-                Theme));
-
-        stack.Children.Add(
-            CommonHelpStep.Create(
-                "4",
-                "Auto Rejoin uses the latest JobId and PlaceId detected in the Roblox log.",
                 Theme));
 
         card.Child = stack;
@@ -532,237 +429,6 @@ public sealed class MainWindow : CommonWindow
         });
     }
 
-    // -------------------------------------------------------------------------
-    // Roblox Log Monitoring
-    // -------------------------------------------------------------------------
-
-    private void OnGameJoined(Match match)
-    {
-        string jobId = match.Groups[1].Value;
-        string placeId = match.Groups[2].Value;
-
-        lock (_gameLock)
-        {
-            _jobId = jobId;
-            _placeId = placeId;
-        }
-
-        Log($"Game detected. JobId: {jobId}");
-        Log($"PlaceId: {placeId}");
-    }
-
-    // -------------------------------------------------------------------------
-    // Rejoin
-    // -------------------------------------------------------------------------
-
-    private async Task RejoinLoopAsync(CancellationToken token)
-    {
-        while (!token.IsCancellationRequested)
-        {
-            if (!_rejoinEnabled)
-            {
-                await Task.Delay(250, token);
-                continue;
-            }
-
-            await Task.Delay(
-                TimeSpan.FromSeconds(_rejoinIntervalSeconds),
-                token);
-
-            if (!_rejoinEnabled)
-                continue;
-
-            // Only one rejoin sequence may execute at a time.
-            if (Interlocked.CompareExchange(ref _rejoinState, 1, 0) != 0)
-                continue;
-
-            await HandleRejoinAsync(token);
-        }
-    }
-
-    private async Task HandleRejoinAsync(CancellationToken token)
-    {
-        bool rejoinedSuccessfully = false;
-
-        try
-        {
-            Log("Pausing mouse input routines to rejoin.");
-
-            SetStatus(
-                "Status: Reconnecting to Roblox...",
-                Theme.Warning);
-
-            string jobId;
-            string placeId;
-
-            lock (_gameLock)
-            {
-                jobId = _jobId;
-                placeId = _placeId;
-            }
-
-            if (string.IsNullOrWhiteSpace(jobId) ||
-                string.IsNullOrWhiteSpace(placeId))
-            {
-                Log("ERROR: No valid JobId or PlaceId has been detected.");
-                SetStatus("Status: Rejoin Failed", Theme.Error);
-
-                if (_rejoinFailShutdown)
-                {
-                    SystemUtils.InitiateSystemShutdown(
-                        30,
-                        "Shutting down due to rejoin failure. Press Esc to abort.");
-                }
-
-                return;
-            }
-
-            string rejoinUrl =
-                $"https://www.roblox.com/games/start?placeId={placeId}&jobId={jobId}";
-
-            Log($"Rejoin URL: {rejoinUrl}");
-
-            int maxAttempts = _rejoinRetries;
-            TimeSpan detectionTimeout = TimeSpan.FromSeconds(60);
-
-            Process? newProcess = null;
-
-            for (int attempt = 1; attempt <= maxAttempts; attempt++)
-            {
-                token.ThrowIfCancellationRequested();
-
-                Log($"Rejoin attempt {attempt} of {maxAttempts}...");
-
-                int oldPid = GetRobloxProcessId();
-
-                if (attempt > 1)
-                {
-                    Log($"Waiting {RejoinRetryDelaySeconds}s before retry...");
-
-                    await Task.Delay(
-                        TimeSpan.FromSeconds(RejoinRetryDelaySeconds),
-                        token);
-                }
-
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = rejoinUrl,
-                    UseShellExecute = true
-                });
-
-                Log("Waiting for Roblox process to reload...");
-
-                DateTime startTime = DateTime.UtcNow;
-
-                while (newProcess == null &&
-                       DateTime.UtcNow - startTime < detectionTimeout)
-                {
-                    token.ThrowIfCancellationRequested();
-
-                    await Task.Delay(1000, token);
-
-                    var process = Process
-                        .GetProcessesByName("RobloxPlayerBeta")
-                        .FirstOrDefault();
-
-                    if (process == null)
-                        continue;
-
-                    if (process.Id != oldPid)
-                    {
-                        process.Refresh();
-
-                        if (process.MainWindowHandle != IntPtr.Zero)
-                            newProcess = process;
-                        else
-                            process.Dispose();
-                    }
-                    else
-                    {
-                        process.Dispose();
-                    }
-                }
-
-                if (newProcess != null)
-                    break;
-
-                Log($"Attempt {attempt} timed out waiting for new process.");
-            }
-
-            if (newProcess == null)
-            {
-                Log($"ERROR: Failed to detect a new Roblox instance after {maxAttempts} attempts.");
-
-                SetStatus("Status: Rejoin Failed", Theme.Error);
-
-                if (_rejoinFailShutdown)
-                {
-                    SystemUtils.InitiateSystemShutdown(
-                        30,
-                        "Shutting down due to rejoin failure. Press Esc to abort.");
-                }
-
-                return;
-            }
-
-            using (newProcess)
-            {
-                rejoinedSuccessfully = true;
-
-                Log($"New Roblox instance detected (PID: {newProcess.Id}).");
-                Log("Waiting for game load...");
-
-                await Task.Delay(20000, token);
-
-                newProcess.Refresh();
-
-                if (!WindowUtils.ForceFocusWindow(newProcess.MainWindowHandle))
-                {
-                    Log("WARN: Failed to focus Roblox window.");
-                }
-                else
-                {
-                    Log("Roblox window focused.");
-                }
-            }
-
-            Log("Rejoin completed successfully.");
-            SetStatus("Status: Running", Theme.Success);
-        }
-        catch (OperationCanceledException)
-        {
-            Log("Rejoin cancelled.");
-        }
-        catch (Exception ex)
-        {
-            Log($"ERROR: Rejoin failed: {ex.Message}");
-
-            SetStatus("Status: Rejoin Failed", Theme.Error);
-
-            if (_rejoinFailShutdown && _isRunning)
-            {
-                SystemUtils.InitiateSystemShutdown(
-                    30,
-                    "Shutting down due to rejoin failure. Press Esc to abort.");
-            }
-        }
-        finally
-        {
-            // Only resume input routines after a successful rejoin.
-            // A failed rejoin leaves them paused.
-            if (rejoinedSuccessfully)
-            {
-                Interlocked.Exchange(ref _rejoinState, 0);
-
-                if (_isRunning && !token.IsCancellationRequested)
-                {
-                    Log("Input routines resumed.");
-                    SetStatus("Status: Running", Theme.Success);
-                }
-            }
-        }
-    }
-
     private static int GetRobloxProcessId()
     {
         var process = Process
@@ -805,9 +471,6 @@ public sealed class MainWindow : CommonWindow
         Log(
             $"Move Mouse: {_moveMouseEnabled}, Interval: {_moveMouseIntervalSeconds}s");
 
-        Log(
-            $"Auto Rejoin: {_rejoinEnabled}, Interval: {_rejoinIntervalSeconds}s");
-
         _ = Task.Run(() => RunMacroAsync(_cts.Token));
     }
 
@@ -817,8 +480,7 @@ public sealed class MainWindow : CommonWindow
         {
             await Task.WhenAll(
                 AutoClickLoopAsync(token),
-                MoveMouseLoopAsync(token),
-                RejoinLoopAsync(token));
+                MoveMouseLoopAsync(token));
         }
         catch (OperationCanceledException)
         {
@@ -832,9 +494,6 @@ public sealed class MainWindow : CommonWindow
         {
             _isRunning = false;
 
-            if (IsRejoining)
-                Interlocked.Exchange(ref _rejoinState, 0);
-
             await Dispatcher.InvokeAsync(() =>
             {
                 SetStatus(
@@ -844,16 +503,6 @@ public sealed class MainWindow : CommonWindow
                 Log("Anti-AFK stopped.");
             });
         }
-    }
-
-    // -------------------------------------------------------------------------
-    // Shared Input Synchronization
-    // -------------------------------------------------------------------------
-
-    private async Task WaitForRejoinAsync(CancellationToken token)
-    {
-        while (IsRejoining)
-            await Task.Delay(100, token);
     }
 
     // -------------------------------------------------------------------------
@@ -870,10 +519,7 @@ public sealed class MainWindow : CommonWindow
                 continue;
             }
 
-            await WaitForRejoinAsync(token);
-
-            // Check again immediately before sending input.
-            if (!_autoClickEnabled || IsRejoining)
+            if (!_autoClickEnabled)
                 continue;
 
             _inputSim.Mouse.LeftClick();
@@ -898,9 +544,7 @@ public sealed class MainWindow : CommonWindow
                 continue;
             }
 
-            await WaitForRejoinAsync(token);
-
-            if (!_moveMouseEnabled || IsRejoining)
+            if (!_moveMouseEnabled)
                 continue;
 
             // Small circular movement pattern.
@@ -936,22 +580,12 @@ public sealed class MainWindow : CommonWindow
         int y,
         CancellationToken token)
     {
-        await WaitForRejoinAsync(token);
 
-        if (!_moveMouseEnabled || IsRejoining)
+        if (!_moveMouseEnabled)
             return false;
 
         _inputSim.Mouse.MoveMouseBy(x, y);
 
         return true;
-    }
-
-    // -------------------------------------------------------------------------
-    // Cleanup
-    // -------------------------------------------------------------------------
-
-    public void Cleanup()
-    {
-        _logMonitor?.Dispose();
     }
 }
